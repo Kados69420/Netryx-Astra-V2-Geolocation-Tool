@@ -5,3 +5,5 @@ __pycache__/
 todo.txt
 installer.log
 Netryx.command
+.venv/
+megaloc_weights.pth

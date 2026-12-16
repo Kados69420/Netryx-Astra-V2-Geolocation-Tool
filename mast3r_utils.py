@@ -74,11 +74,30 @@ def get_mast3r_model():
             weights_path = os.path.join(MAST3R_DIR, "checkpoints", "MASt3R_ViTLarge_BaseDecoder_512_catmlpdpt_metric.pth")
             if os.path.exists(weights_path):
                 print(f"[MASt3R] Loading from local weights: {weights_path}")
-                _mast3r_model = AsymmetricMASt3R.from_pretrained(weights_path, img_size=(512, 512)).to(device)
+                # The local metric checkpoint contains only a state dict, no
+                # training args. Use the published naver/MASt3R_ViTLarge_
+                # BaseDecoder_512_catmlpdpt_metric config for this exact file.
+                if os.environ.get("ASTRA_OFFLINE") == "1":
+                    state = torch.load(weights_path, map_location="cpu", weights_only=True, mmap=True)
+                    inf = float("inf")
+                    model = AsymmetricMASt3R(
+                        enc_depth=24, enc_embed_dim=1024, enc_num_heads=16,
+                        dec_depth=12, dec_embed_dim=768, dec_num_heads=12,
+                        patch_embed_cls="PatchEmbedDust3R", pos_embed="RoPE100",
+                        head_type="catmlp+dpt", output_mode="pts3d+desc24",
+                        img_size=(512, 512), landscape_only=False, two_confs=True,
+                        depth_mode=("exp", -inf, inf), conf_mode=("exp", 1, inf),
+                        desc_mode="norm", desc_conf_mode=("exp", 0, inf))
+                    model.load_state_dict(state.get("model", state), strict=True)
+                    _mast3r_model = model.to(device)
+                else:
+                    _mast3r_model = AsymmetricMASt3R.from_pretrained(weights_path, img_size=(512, 512)).to(device)
                 _mast3r_model.eval()
                 print("[MASt3R] Model loaded successfully.")
                 return _mast3r_model
 
+        if os.environ.get("ASTRA_OFFLINE") == "1":
+            raise FileNotFoundError("MASt3R checkpoint missing")
         # Fallback: download from Hugging Face
         print("[MASt3R] Local weights not found, downloading from Hugging Face...")
         _mast3r_model = AsymmetricMASt3R.from_pretrained(
@@ -109,8 +128,10 @@ def get_mast3r_matches(img1_pil, img2_pil, model, image_size=512):
     ])
 
     def prep_img(pil_img):
-        img_resized = pil_img.copy()
-        img_resized.thumbnail((image_size, image_size))
+        # ViT patch grid. Scale matches back to the original dimensions below.
+        scale = image_size / max(pil_img.size)
+        size = tuple(max(16, round(side * scale / 16) * 16) for side in pil_img.size)
+        img_resized = pil_img.resize(size)
         tensor = transform(img_resized).unsqueeze(0).to(device)
         return {"img": tensor, "true_shape": np.array([img_resized.size[::-1]]), "idx": 0, "instance": "1"}
 
@@ -121,7 +142,7 @@ def get_mast3r_matches(img1_pil, img2_pil, model, image_size=512):
     images = [view1, view2]
 
     with torch.no_grad():
-        with autocast(device, dtype=torch.bfloat16):
+        with autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
             output = inference([tuple(images)], model, device, batch_size=1, verbose=False)
         
         v1, pred1 = output['view1'], output['pred1']
@@ -147,12 +168,12 @@ def get_mast3r_matches(img1_pil, img2_pil, model, image_size=512):
 
         # Scale matches back to original image coordinates
         w1_o, h1_o = img1_pil.size
-        scale1_x = w1_o / float(W0.cpu().item())
-        scale1_y = h1_o / float(H0.cpu().item())
+        scale1_x = w1_o / float(W0)
+        scale1_y = h1_o / float(H0)
         
         w2_o, h2_o = img2_pil.size
-        scale2_x = w2_o / float(W1.cpu().item())
-        scale2_y = h2_o / float(H1.cpu().item())
+        scale2_x = w2_o / float(W1)
+        scale2_y = h2_o / float(H1)
         
         matches_im0[:, 0] *= scale1_x
         matches_im0[:, 1] *= scale1_y

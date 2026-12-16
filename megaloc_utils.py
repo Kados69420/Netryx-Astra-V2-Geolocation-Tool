@@ -61,11 +61,13 @@ def get_megaloc_model(device=None):
 
         dev = device or _device
         print(f"[MEGALOC] Loading MegaLoc model on {dev}...")
-        try:
-            model = torch.hub.load("gmberton/MegaLoc", "get_trained_model")
-            print("[MEGALOC] Loaded via torch.hub")
-        except Exception as e:
-            print(f"[MEGALOC] torch.hub failed ({e}), trying local weights...")
+        model = None
+        if os.environ.get("ASTRA_OFFLINE") != "1":
+            try:
+                model = torch.hub.load("gmberton/MegaLoc", "get_trained_model")
+            except Exception as exc:
+                print(f"[MEGALOC] torch.hub failed ({exc}), trying local weights...")
+        if model is None:
             # Fallback: load from local file if user has downloaded weights
             from megaloc_model import MegaLoc
             model = MegaLoc()
